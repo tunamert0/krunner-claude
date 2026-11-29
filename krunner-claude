@@ -7,6 +7,9 @@ Chat mode (default): opens a new Chat in the Claude desktop app with the prompt
 and presses Enter for you. Code mode: runs the prompt with the Claude Code CLI on
 Opus / Sonnet / Haiku (clo / cls / clh), then opens the session in the app.
 """
+
+__version__ = "1.2.0"
+
 import glob
 import json
 import os
@@ -27,10 +30,12 @@ import urllib.parse
 CONFIG_FILE = os.path.expanduser("~/.config/krunner-clauderc")
 DEFAULTS = {
     "Mode": "chat",
-    # seconds after opening the Chat link at which Enter is pressed (extra presses
-    # are harmless). The app ignores Enter for ~1.3 s after a prompt arrives from
-    # a link (while it shows its "Use caution" banner), so earlier presses do nothing.
-    "SendTimes": "1.0,1.15,1.3,1.45,1.6,1.75,1.9,2.05,2.2,2.4,2.7,3.2",
+    # seconds after opening the Chat link at which Enter is pressed. The app ignores
+    # Enter for ~1.3 s after a prompt arrives from a link (while it shows its "Use
+    # caution" banner), and an Enter pressed during that time seems to restart the
+    # wait, so presses must be about a second apart. Once sent, extra presses hit an
+    # empty box and do nothing.
+    "SendTimes": "1.4,2.4,3.6,5.0",
     "ColdStartDelay": "10",
     "CodeFolder": "~/Documents/Claude",
     "PermissionMode": "acceptEdits",
@@ -97,6 +102,21 @@ def find_cli():
     return max(cands, key=os.path.getmtime) if cands else None
 
 
+LOG_FILE = os.path.expanduser("~/.cache/krunner-claude.log")
+
+
+def log(msg):
+    """Append a line to ~/.cache/krunner-claude.log (kept under ~100 KB)."""
+    try:
+        if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 100_000:
+            os.replace(LOG_FILE, LOG_FILE + ".old")
+        os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+        with open(LOG_FILE, "a") as f:
+            f.write(time.strftime("%H:%M:%S ") + f"[{os.getpid()}] {msg}\n")
+    except OSError:
+        pass
+
+
 def notify(summary, body=""):
     subprocess.Popen(["notify-send", "-a", "Claude", "-i", ICON, summary, body])
 
@@ -111,55 +131,108 @@ def prefill(prompt):
 
 
 def app_running():
-    return subprocess.run(["pgrep", "-f", "/usr/lib/claude-desktop/claude-desktop"],
-                          stdout=subprocess.DEVNULL).returncode == 0
+    """True if the Claude desktop app has a window or a running process."""
+    if kwin_claude_window(activate=False) != "none":
+        return True
+    return any(subprocess.run(["pgrep", "-x", name], stdout=subprocess.DEVNULL).returncode == 0
+               for name in ("claude-desktop", "Claude"))
 
 
-KWIN_FOCUS_JS = """
+KWIN_JS = """
+let target = null;
 for (const w of workspace.windowList()) {
     if (String(w.resourceClass).toLowerCase().indexOf("anthropic") !== -1 && w.normalWindow) {
-        if (w.minimized) w.minimized = false;
-        workspace.activeWindow = w;
+        target = w;
         break;
     }
 }
+let state = "none";
+if (target) {
+    if (ACTIVATE && workspace.activeWindow !== target) {
+        if (target.minimized) target.minimized = false;
+        workspace.activeWindow = target;
+    }
+    state = workspace.activeWindow === target ? "active" : "inactive";
+}
+callDBus(REPLY_NAME, "/krunner_claude_reply", "org.kde.krunner_claude.Reply", "Report", state);
 """
 
 
-def focus_claude_window():
-    """Ask KWin to raise and focus the Claude window, so Enter lands there."""
+def kwin_claude_window(activate):
+    """Ask KWin about the Claude window; optionally bring it to the front.
+
+    Returns "active" (Claude is the focused window), "inactive" (exists, not focused),
+    "none" (no Claude window), or "unknown" (KWin didn't answer, e.g. not on KDE).
+    """
     import tempfile
+    import dbus
+    import dbus.service
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+
+    loop = GLib.MainLoop()
+    bus = dbus.SessionBus(mainloop=DBusGMainLoop())
+    result = []
+
+    class Reply(dbus.service.Object):
+        @dbus.service.method("org.kde.krunner_claude.Reply", in_signature="s")
+        def Report(self, state):
+            result.append(str(state))
+            loop.quit()
+
+    reply = Reply(bus, "/krunner_claude_reply")
+    js = (KWIN_JS.replace("ACTIVATE", "true" if activate else "false")
+          .replace("REPLY_NAME", json.dumps(bus.get_unique_name())))
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
-        f.write(KWIN_FOCUS_JS)
+        f.write(js)
         path = f.name
-    name = "krunner_claude_focus"
-    q = ["gdbus", "call", "--session", "-d", "org.kde.KWin", "-o", "/Scripting", "-m"]
+    name = f"krunner_claude_{os.getpid()}"
     try:
-        subprocess.run(q + ["org.kde.kwin.Scripting.unloadScript", name], capture_output=True)
-        subprocess.run(q + ["org.kde.kwin.Scripting.loadScript", path, name], capture_output=True)
-        subprocess.run(q + ["org.kde.kwin.Scripting.start"], capture_output=True)
-        time.sleep(0.05)
-        subprocess.run(q + ["org.kde.kwin.Scripting.unloadScript", name], capture_output=True)
+        scripting = dbus.Interface(bus.get_object("org.kde.KWin", "/Scripting"),
+                                   "org.kde.kwin.Scripting")
+        if scripting.isScriptLoaded(name):
+            scripting.unloadScript(name)
+        scripting.loadScript(path, name, signature="ss")
+        scripting.start()
+        GLib.timeout_add(1000, loop.quit)
+        loop.run()
+        scripting.unloadScript(name)
+    except dbus.DBusException as e:
+        log(f"kwin script failed: {e}")
     finally:
         os.unlink(path)
+        reply.remove_from_connection()
+    return result[0] if result else "unknown"
 
 
 def chat_and_send(prompt):
     cold = not app_running()
+    log(f"chat: app running={not cold}, send times={SEND_TIMES}")
     open_url("claude://claude.ai/new?" + urllib.parse.urlencode({"surface": "chat", "q": prompt}))
     if not shutil.which("ydotool"):
+        log("ydotool not found on PATH=" + os.environ.get("PATH", ""))
         notify("ydotool not installed", "The prompt is filled in; press Enter to send it.")
         return
-    # Press Enter early and retry a few times: once the prompt has been sent the
-    # box is empty, so later presses do nothing. Fast when the app is already open,
-    # still works when the page takes longer to load.
+    # The app ignores Enter for ~1.3 s after a prompt arrives from a link, and an early
+    # press restarts that wait, so presses are spaced about a second apart. Once the
+    # prompt is sent the box is empty and later presses do nothing.
     if cold:
         time.sleep(COLD_START_DELAY)
     start = time.monotonic()
-    for at in SEND_TIMES:
+    for i, at in enumerate(SEND_TIMES):
         time.sleep(max(0.0, at - (time.monotonic() - start)))
-        focus_claude_window()
+        # Only press Enter when the Claude window is really in front, so the key can
+        # never land in another app. Bring it to the front once; if you switch away
+        # afterwards, stop instead of pulling focus back.
+        state = kwin_claude_window(activate=(i == 0))
+        if state != "active":
+            log(f"stop at {time.monotonic() - start:.2f}s: Claude window {state}")
+            if i == 0:
+                notify("Couldn't bring Claude to the front",
+                       "The prompt is filled in; press Enter in Claude to send it.")
+            return
         r = subprocess.run(["ydotool", "key", "28:1", "28:0"], capture_output=True, text=True)
+        log(f"enter at {time.monotonic() - start:.2f}s rc={r.returncode} {r.stderr.strip()[:200]}")
         if r.returncode != 0:
             notify("Couldn't press Enter", (r.stderr or "Is ydotool.service running?")[:200])
             return
@@ -176,6 +249,7 @@ def parse(query):
 def worker(prefix, prompt):
     """Runs detached from the runner: execute prompt, then hand off to desktop."""
     load_settings()
+    log(f"run: prefix={prefix} mode={MODE} prompt={len(prompt)} chars")
     model, label = PREFIXES[prefix]
     if MODE == "chat":
         chat_and_send(prompt)
@@ -237,12 +311,11 @@ def serve():
             model, label = PREFIXES[prefix]
             if MODE == "chat":
                 text = f"Ask Claude: {prompt}"
-                sub = "New Chat, sent automatically (model: whatever Chat last used)"
+                sub = "New Chat"
             else:
                 text = (f"Ask Claude {label}: {prompt}" if model
                         else f"Open in Claude: {prompt}")
-                sub = ("Runs the prompt, then opens it in the Claude app" if model
-                       else "Opens the Claude app with the prompt filled in")
+                sub = "Code session" if model else "Fills in the prompt"
             return [(query, text, ICON, 100, 1.0, {"subtext": sub})]
 
         @dbus.service.method(IFACE, out_signature="a(sss)")
@@ -252,6 +325,7 @@ def serve():
         @dbus.service.method(IFACE, in_signature="ss")
         def Run(self, data, action_id):
             prefix, prompt = parse(data)
+            log(f"Run called (prefix={prefix})")
             if prefix:
                 subprocess.Popen([sys.executable, os.path.abspath(__file__),
                                   "--run", prefix, prompt], start_new_session=True,
@@ -271,6 +345,11 @@ def serve():
 
 if __name__ == "__main__":
     if len(sys.argv) >= 4 and sys.argv[1] == "--run":
-        worker(sys.argv[2], " ".join(sys.argv[3:]))
+        try:
+            worker(sys.argv[2], " ".join(sys.argv[3:]))
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            log("worker crashed: " + traceback.format_exc())
+            notify("Claude plugin error", str(e)[:200])
     else:
         serve()

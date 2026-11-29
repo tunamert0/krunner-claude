@@ -48,6 +48,7 @@ install -Dm644 /dev/stdin "$HOME/.local/share/krunner/dbusplugins/plasma-runner-
 [Desktop Entry]
 Name=Claude
 Comment=Send a prompt to the Claude app (cl, clo, cls, clh)
+X-KDE-PluginInfo-Version=1.2.0
 Icon=claude-desktop
 X-KDE-ServiceTypes=Plasma/Runner
 Type=Service
@@ -72,6 +73,6 @@ gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus \
   -m org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || true
 
 # restart the runner and krunner so they pick up the new version
-pkill -f "^/usr/bin/python3 $bin\$" 2>/dev/null || true
+pkill -f "python3? $bin\$" 2>/dev/null || true
 kquitapp6 krunner 2>/dev/null || true
 echo "Installed. Open KRunner and type: cl write a short poem"

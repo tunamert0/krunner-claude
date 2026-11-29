@@ -1,17 +1,26 @@
-# krunner-claude
+# Claude Prompt Launcher for KRunner
 
 A KRunner plugin for KDE Plasma 6 that sends a prompt from KRunner straight to the
-[Claude desktop app](https://claude.ai/download) on Linux.
+[Claude desktop app](https://claude.ai/download) on Linux. (Repository name: `krunner-claude`.)
 
-```
-clo create a poetry      # latest Opus
-cls create a poetry      # latest Sonnet
-clh create a poetry      # latest Haiku
-cl  create a poetry      # app default
-```
+![KRunner showing "Ask Claude: write a haiku about autumn"](docs/krunner.png)
+
+Open KRunner (<kbd>Alt</kbd>+<kbd>Space</kbd>), type a keyword and your prompt, press <kbd>Enter</kbd>:
+
+| Keyword | Example | Model |
+|---|---|---|
+| `cl` | `cl write a haiku about autumn` | Whatever the app last used |
+| `clo` | `clo explain how black holes form` | Latest Opus |
+| `cls` | `cls summarize the plot of Hamlet` | Latest Sonnet |
+| `clh` | `clh translate "good morning" into Turkish` | Latest Haiku |
+
+In Chat mode (the default) all four keywords do the same thing and use the app's last model;
+picking Opus / Sonnet / Haiku only works in Code mode.
 
 Everything can be set from a settings page: **System Settings → Plasma Search → Claude →
 Configure** (mode, Chat send timing, Code mode folder and permissions). See [Settings](#settings).
+
+![The plugin's settings page](docs/settings.png)
 
 ## Modes
 
@@ -26,8 +35,14 @@ The plugin has two modes, chosen on its settings page (see [Settings](#settings)
 
 **Why no model selection in Chat?** The app's `claude://` Chat link only accepts the prompt
 text, so the model can't be chosen from outside. The app also ignores Enter for about 1.3 s
-after a prompt arrives from a link (it shows a "Use caution" banner), which is why sending
-isn't instant.
+after a prompt arrives from a link (it shows a "Use caution" banner), and an Enter pressed
+during that time restarts the wait. So the plugin presses Enter a few times, about a second
+apart, and sending isn't instant.
+
+**Safety:** before every Enter press the plugin asks KWin whether the Claude window is in
+front. It brings Claude to the front once; if Claude isn't in front (or you switch to another
+window while it's waiting), it stops instead of pressing Enter, so the key can never land in
+another app. The prompt then stays filled in for you to send.
 
 **How code mode works:** it runs the prompt with the Claude Code CLI on the chosen model, then
 opens the finished session in the app with `claude://resume`.
@@ -53,12 +68,29 @@ opens the finished session in the app with `claude://resume`.
 sudo pacman -S python-dbus python-gobject ydotool gcc pkgconf qt6-base kcmutils
 ```
 
-**Debian / Ubuntu:**
+**Ubuntu:**
 
 ```bash
 sudo apt install python3-dbus python3-gi ydotool \
   g++ pkg-config qt6-base-dev qt6-base-dev-tools libkf6kcmutils-dev libkf6config-dev libkf6coreaddons-dev
 ```
+
+**Debian 13 (trixie):** ydotool 1.0 is in `trixie-backports`, so enable backports first:
+
+```bash
+echo "deb http://deb.debian.org/debian trixie-backports main" | sudo tee /etc/apt/sources.list.d/backports.list
+```
+
+```bash
+sudo apt update && sudo apt install -t trixie-backports ydotool
+```
+
+```bash
+sudo apt install python3-dbus python3-gi \
+  g++ pkg-config qt6-base-dev qt6-base-dev-tools libkf6kcmutils-dev libkf6config-dev libkf6coreaddons-dev
+```
+
+On Debian testing / unstable, use the Ubuntu command above; ydotool is in the main repository there.
 
 **Fedora (KDE):**
 
@@ -67,18 +99,33 @@ sudo dnf install python3-dbus python3-gobject ydotool \
   gcc-c++ pkgconf qt6-qtbase-devel kf6-kcmutils-devel kf6-kconfig-devel kf6-kcoreaddons-devel
 ```
 
-The second line of the Debian and Fedora commands is only needed for the settings page.
+The second line of the Ubuntu, Debian and Fedora commands is only needed for the settings page.
+These commands were tested in clean Arch, Ubuntu, Debian 13 and Fedora containers.
 
-Then start the ydotool service:
+Then start the ydotool service.
+
+**Arch, Ubuntu, Debian** ship it as a user service:
 
 ```bash
 systemctl --user enable --now ydotool.service
 ```
 
-The plugin needs ydotool 1.0 or newer, which uses the `ydotool key 28:1 28:0` syntax. Some
-older distro releases (for example Debian 12) ship 0.1.x, which won't work. On some distros
-ydotool comes as a system service instead of a user service; in that case use `sudo systemctl enable --now ydotool` and make sure your user can
-reach its socket.
+**Fedora** ships it as a system service running as root, whose socket only root can use. Tell
+it to create the socket where your user's ydotool looks for it, owned by you:
+
+```bash
+sudo mkdir -p /etc/systemd/system/ydotool.service.d && printf '[Service]\nExecStart=\nExecStart=/usr/bin/ydotoold --socket-path=/run/user/%s/.ydotool_socket --socket-own=%s:%s\n' "$(id -u)" "$(id -u)" "$(id -g)" | sudo tee /etc/systemd/system/ydotool.service.d/user-socket.conf
+```
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now ydotool
+```
+
+(The Fedora service setup is based on the package's service file and ydotool's options; it
+hasn't been tested on a real Fedora desktop yet.)
+
+The plugin needs ydotool 1.0 or newer, which uses the `ydotool key 28:1 28:0` syntax. Older
+distro releases that ship 0.1.x (for example Debian 12) won't work.
 
 ## Install
 
@@ -108,7 +155,7 @@ Open **System Settings → Plasma Search**, find **Claude** and click its **Conf
 
 - **Mode:** Chat (default) or Code
 - **Chat: press Enter at:** seconds after the Chat opens when Enter is pressed
-  (default `1.0,1.15,1.3,1.45,1.6,1.75,1.9,2.05,2.2,2.4,2.7,3.2`)
+  (default `1.4,2.4,3.6,5.0`)
 - **Chat: extra wait if app is closed:** default 10 s
 - **Code: working folder:** default `~/Documents/Claude`
 - **Code: Claude may:** allow file edits (default), read only, or plan only
@@ -119,7 +166,7 @@ Changes apply to the next prompt; nothing needs restarting. The settings are sto
 ```ini
 [General]
 Mode=chat
-SendTimes=1.0,1.15,1.3,1.45,1.6,1.75,1.9,2.05,2.2,2.4,2.7,3.2
+SendTimes=1.4,2.4,3.6,5.0
 ColdStartDelay=10
 CodeFolder=~/Documents/Claude
 PermissionMode=acceptEdits

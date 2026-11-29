@@ -21,7 +21,7 @@
 namespace
 {
 const QString kMode = QStringLiteral("chat");
-const QString kSendTimes = QStringLiteral("1.0,1.15,1.3,1.45,1.6,1.75,1.9,2.05,2.2,2.4,2.7,3.2");
+const QString kSendTimes = QStringLiteral("1.4,2.4,3.6,5.0");
 const double kColdStart = 10.0;
 const QString kCodeFolder = QStringLiteral("~/Documents/Claude");
 const QString kPermission = QStringLiteral("acceptEdits");
@@ -68,6 +68,7 @@ public:
     {
         auto outer = new QVBoxLayout(widget());
         auto form = new QFormLayout;
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow); // let hint text use the full width
         outer->addLayout(form);
 
         // Mode
@@ -86,7 +87,8 @@ public:
         form->addRow(QStringLiteral("Chat: press Enter at (s):"), m_sendTimes);
         form->addRow(QString(),
                      hint(QStringLiteral("Default: %1\nSeconds after the Chat opens, comma-separated. The app ignores "
-                                         "Enter for about 1.3 s after a prompt arrives, so earlier presses do nothing.")
+                                         "Enter for about 1.3 s after a prompt arrives, and pressing it too early "
+                                         "restarts that wait, so keep presses about a second apart.")
                               .arg(kSendTimes),
                           widget()));
 

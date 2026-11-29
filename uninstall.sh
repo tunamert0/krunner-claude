@@ -13,7 +13,7 @@ qt_plugin_dir() {
     done
     echo /usr/lib/qt6/plugins
 }
-pkill -f "^/usr/bin/python3 $HOME/.local/bin/krunner-claude\$" 2>/dev/null || true
+pkill -f "python3? $HOME/.local/bin/krunner-claude\$" 2>/dev/null || true
 rm -f "$HOME/.local/bin/krunner-claude" \
       "$HOME/.local/share/krunner/dbusplugins/plasma-runner-claude.desktop" \
       "$HOME/.local/share/dbus-1/services/org.kde.krunner_claude.service"
