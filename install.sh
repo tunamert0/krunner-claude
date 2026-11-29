@@ -2,7 +2,8 @@
 # Installs the Claude KRunner plugin for the current user.
 # The optional Configure page (a small compiled module) is installed system-wide with sudo,
 # because Plasma only looks for settings modules in the system Qt plugin folder.
-# Pass --no-settings to skip it.
+# Options: --no-settings (skip the settings page), --no-deps-check (skip the requirement check),
+#          --yes (install missing requirements without asking).
 set -euo pipefail
 qt_plugin_dir() {
     local d
@@ -18,8 +19,20 @@ qt_plugin_dir() {
 }
 here="$(cd "$(dirname "$0")" && pwd)"
 bin="$HOME/.local/bin/krunner-claude"
-settings=1
-[[ "${1:-}" == "--no-settings" ]] && settings=0
+settings=1; deps_check=1; deps_args=()
+for a in "$@"; do
+    case "$a" in
+        --no-settings) settings=0 ;;
+        --no-deps-check) deps_check=0 ;;
+        --yes) deps_args+=(--yes) ;;
+    esac
+done
+
+# --- requirements: explain what's missing and offer to install it ---
+if (( deps_check )); then
+    "$here/check-deps.sh" "${deps_args[@]}" || exit 1
+    echo "Installing the plugin…"
+fi
 
 install -Dm755 "$here/krunner-claude" "$bin"
 
@@ -48,7 +61,7 @@ install -Dm644 /dev/stdin "$HOME/.local/share/krunner/dbusplugins/plasma-runner-
 [Desktop Entry]
 Name=Claude
 Comment=Send a prompt to the Claude app (cl, clo, cls, clh)
-X-KDE-PluginInfo-Version=1.2.0
+X-KDE-PluginInfo-Version=1.2.1
 Icon=claude-desktop
 X-KDE-ServiceTypes=Plasma/Runner
 Type=Service

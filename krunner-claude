@@ -8,7 +8,7 @@ and presses Enter for you. Code mode: runs the prompt with the Claude Code CLI o
 Opus / Sonnet / Haiku (clo / cls / clh), then opens the session in the app.
 """
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 import glob
 import json

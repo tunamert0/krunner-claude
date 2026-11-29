@@ -3,7 +3,7 @@
         "Description": "Settings for the Claude KRunner plugin",
         "Icon": "claude-desktop",
         "Name": "Claude",
-        "Version": "1.2.0",
+        "Version": "1.2.1",
         "License": "GPL-3.0-or-later"
     }
 }

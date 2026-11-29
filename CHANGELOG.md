@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.1
+
+- `install.sh` now checks the requirements first (Python D-Bus modules, ydotool and its
+  service, build tools for the settings page, the Claude app). For anything missing it
+  explains what it's for, shows the command for Arch, Ubuntu, Debian 13 or Fedora, and asks
+  before installing. Without the required Python modules it stops instead of installing a
+  plugin that silently does nothing.
+- New `check-deps.sh` to run the check on its own; new `--no-deps-check` and `--yes` options.
+
 ## 1.2.0
 
 - Safer Chat mode: Enter is only pressed while the Claude window is in front. Claude is

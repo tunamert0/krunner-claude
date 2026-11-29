@@ -137,9 +137,19 @@ git clone https://github.com/tunamert0/krunner-claude.git
 cd krunner-claude && ./install.sh
 ```
 
-`install.sh` installs the plugin for your user, and asks for your password to copy the
-compiled settings page into the system Qt plugin folder (Plasma only looks for settings pages
-there). To skip the settings page, run `./install.sh --no-settings`.
+`install.sh` first checks the requirements. For anything missing it says what it's needed
+for, shows the install command for your distro (Arch, Ubuntu, Debian 13, Fedora), and asks
+before installing it. It also offers to start the ydotool service. You can run the check on
+its own with `./check-deps.sh`.
+
+It then installs the plugin for your user, and asks for your password to copy the compiled
+settings page into the system Qt plugin folder (Plasma only looks for settings pages there).
+
+Options: `--no-settings` skips the settings page, `--no-deps-check` skips the requirement
+check, `--yes` installs missing requirements without asking.
+
+**From "Get New Plugins…":** Plasma downloads the plugin and runs `install.sh` in a terminal,
+so the same check and questions appear there.
 
 Open KRunner (Alt+Space) and type `cl write a short poem`.
 
