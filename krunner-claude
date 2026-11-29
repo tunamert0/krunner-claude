@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""KRunner DBus runner (GPL-3.0-or-later): send a prompt to Claude from KRunner.
+
+  clo <prompt>   -> latest Opus
+  cls <prompt>   -> latest Sonnet
+  clh <prompt>   -> latest Haiku
+  cl  <prompt>   -> just open the Claude desktop app with the prompt prefilled
+
+The prompt is run with the Claude Code CLI using the chosen model, then the
+finished session is opened in the Claude desktop app (claude://resume), where
+you can keep chatting. If the CLI is unavailable or not logged in, it falls
+back to opening the desktop app with the prompt prefilled.
+"""
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+
+# ---- settings (override with environment variables) ------------------------
+# MODE "chat": open a new Chat with the prompt and press Enter for you (ydotool).
+#              The model is whatever Chat last used; it can't be set from outside.
+# MODE "code": run the prompt with the Claude Code CLI on the chosen model, then
+#              open the finished session in the app's Code tab.
+MODE = os.environ.get("KRUNNER_CLAUDE_MODE", "chat")
+# seconds after opening the Chat link at which Enter is pressed (extra presses are harmless)
+SEND_TIMES = [float(x) for x in os.environ.get(
+    "KRUNNER_CLAUDE_SEND_TIMES",
+    "1.0,1.15,1.3,1.45,1.6,1.75,1.9,2.05,2.2,2.4,2.7,3.2").split(",")]
+# Note: the app ignores Enter for ~1.5-2 s after a prompt arrives from a link
+# (while it shows its "Use caution" banner), so earlier presses do nothing.
+COLD_START_DELAY = float(os.environ.get("KRUNNER_CLAUDE_COLD_START_DELAY", "10"))
+WORKDIR = os.path.expanduser(os.environ.get("KRUNNER_CLAUDE_DIR", "~/Documents/Claude"))
+PERMISSION_MODE = os.environ.get("KRUNNER_CLAUDE_PERMISSION_MODE", "acceptEdits")
+PREFIXES = {
+    "clo": ("opus", "Opus"),
+    "cls": ("sonnet", "Sonnet"),
+    "clh": ("haiku", "Haiku"),
+    "cl": (None, "desktop default"),
+}
+# ---------------------------------------------------------------------------
+
+BUS_NAME = "org.kde.krunner_claude"
+OBJ_PATH = "/runner"
+IFACE = "org.kde.krunner1"
+ICON = "claude-desktop"
+
+
+def find_cli():
+    path = shutil.which("claude")
+    if path:
+        return path
+    cands = glob.glob(os.path.expanduser("~/.config/Claude/claude-code/*/*/claude"))
+    cands = [c for c in cands if os.access(c, os.X_OK)]
+    return max(cands, key=os.path.getmtime) if cands else None
+
+
+def notify(summary, body=""):
+    subprocess.Popen(["notify-send", "-a", "Claude", "-i", ICON, summary, body])
+
+
+def open_url(url):
+    subprocess.Popen(["xdg-open", url], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def prefill(prompt):
+    open_url("claude://code/new?" + urllib.parse.urlencode({"q": prompt}))
+
+
+def app_running():
+    return subprocess.run(["pgrep", "-f", "/usr/lib/claude-desktop/claude-desktop"],
+                          stdout=subprocess.DEVNULL).returncode == 0
+
+
+KWIN_FOCUS_JS = """
+for (const w of workspace.windowList()) {
+    if (String(w.resourceClass).toLowerCase().indexOf("anthropic") !== -1 && w.normalWindow) {
+        if (w.minimized) w.minimized = false;
+        workspace.activeWindow = w;
+        break;
+    }
+}
+"""
+
+
+def focus_claude_window():
+    """Ask KWin to raise and focus the Claude window, so Enter lands there."""
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+        f.write(KWIN_FOCUS_JS)
+        path = f.name
+    name = "krunner_claude_focus"
+    q = ["gdbus", "call", "--session", "-d", "org.kde.KWin", "-o", "/Scripting", "-m"]
+    try:
+        subprocess.run(q + ["org.kde.kwin.Scripting.unloadScript", name], capture_output=True)
+        subprocess.run(q + ["org.kde.kwin.Scripting.loadScript", path, name], capture_output=True)
+        subprocess.run(q + ["org.kde.kwin.Scripting.start"], capture_output=True)
+        time.sleep(0.05)
+        subprocess.run(q + ["org.kde.kwin.Scripting.unloadScript", name], capture_output=True)
+    finally:
+        os.unlink(path)
+
+
+def chat_and_send(prompt):
+    cold = not app_running()
+    open_url("claude://claude.ai/new?" + urllib.parse.urlencode({"surface": "chat", "q": prompt}))
+    if not shutil.which("ydotool"):
+        notify("ydotool not installed", "The prompt is filled in; press Enter to send it.")
+        return
+    # Press Enter early and retry a few times: once the prompt has been sent the
+    # box is empty, so later presses do nothing. Fast when the app is already open,
+    # still works when the page takes longer to load.
+    if cold:
+        time.sleep(COLD_START_DELAY)
+    start = time.monotonic()
+    for at in SEND_TIMES:
+        time.sleep(max(0.0, at - (time.monotonic() - start)))
+        focus_claude_window()
+        r = subprocess.run(["ydotool", "key", "28:1", "28:0"], capture_output=True, text=True)
+        if r.returncode != 0:
+            notify("Couldn't press Enter", (r.stderr or "Is ydotool.service running?")[:200])
+            return
+
+
+def parse(query):
+    head, _, rest = query.strip().partition(" ")
+    head = head.lower()
+    if head in PREFIXES and rest.strip():
+        return head, rest.strip()
+    return None, None
+
+
+def worker(prefix, prompt):
+    """Runs detached from the runner: execute prompt, then hand off to desktop."""
+    model, label = PREFIXES[prefix]
+    if MODE == "chat":
+        chat_and_send(prompt)
+        return
+    if model is None:
+        prefill(prompt)
+        return
+    cli = find_cli()
+    if not cli:
+        notify("Claude CLI not found", "Opening the prompt in the desktop app instead.")
+        prefill(prompt)
+        return
+    os.makedirs(WORKDIR, exist_ok=True)
+    notify(f"Claude {label} is working…", prompt[:200])
+    try:
+        proc = subprocess.run(
+            [cli, "-p", prompt, "--model", model, "--output-format", "json",
+             "--permission-mode", PERMISSION_MODE],
+            cwd=WORKDIR, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        )
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    except Exception as e:  # noqa: BLE001
+        notify("Claude run failed", f"{e}. Opening the prompt in the desktop app.")
+        prefill(prompt)
+        return
+    result = str(data.get("result", ""))
+    sid = data.get("session_id")
+    if data.get("is_error") and "login" in result.lower():
+        notify("Claude CLI is not logged in",
+               f"Run once in a terminal: {cli} /login\nOpening the prompt in the desktop app.")
+        prefill(prompt)
+        return
+    if not sid:
+        notify("Claude run failed", result[:300])
+        prefill(prompt)
+        return
+    open_url("claude://resume?" + urllib.parse.urlencode({"session": sid}))
+
+
+def serve():
+    import dbus
+    import dbus.service
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+
+    DBusGMainLoop(set_as_default=True)
+
+    class Runner(dbus.service.Object):
+        def __init__(self):
+            dbus.service.Object.__init__(
+                self, dbus.service.BusName(BUS_NAME, dbus.SessionBus()), OBJ_PATH)
+
+        @dbus.service.method(IFACE, in_signature="s", out_signature="a(sssida{sv})")
+        def Match(self, query):
+            prefix, prompt = parse(query)
+            if not prefix:
+                return []
+            model, label = PREFIXES[prefix]
+            if MODE == "chat":
+                text = f"Ask Claude: {prompt}"
+                sub = "New Chat, sent automatically (model: whatever Chat last used)"
+            else:
+                text = (f"Ask Claude {label}: {prompt}" if model
+                        else f"Open in Claude: {prompt}")
+                sub = ("Runs the prompt, then opens it in the Claude app" if model
+                       else "Opens the Claude app with the prompt filled in")
+            return [(query, text, ICON, 100, 1.0, {"subtext": sub})]
+
+        @dbus.service.method(IFACE, out_signature="a(sss)")
+        def Actions(self):
+            return []
+
+        @dbus.service.method(IFACE, in_signature="ss")
+        def Run(self, data, action_id):
+            prefix, prompt = parse(data)
+            if prefix:
+                subprocess.Popen([sys.executable, os.path.abspath(__file__),
+                                  "--run", prefix, prompt], start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        @dbus.service.method(IFACE, out_signature="a{sv}")
+        def Config(self):
+            return {"MatchRegex": r"^(clo|cls|clh|cl)\s+\S", "MinLetterCount": 4}
+
+        @dbus.service.method(IFACE)
+        def Teardown(self):
+            pass
+
+    Runner()
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 4 and sys.argv[1] == "--run":
+        worker(sys.argv[2], " ".join(sys.argv[3:]))
+    else:
+        serve()
