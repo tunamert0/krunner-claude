@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" width="128" alt="Claude Prompt Launcher logo"></p>
+
 # Claude Prompt Launcher for KRunner
 
 A KRunner plugin for KDE Plasma 6 that sends a prompt from KRunner straight to the
