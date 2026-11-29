@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
 """KRunner DBus runner (GPL-3.0-or-later): send a prompt to Claude from KRunner.
 
-  clo <prompt>   -> latest Opus
-  cls <prompt>   -> latest Sonnet
-  clh <prompt>   -> latest Haiku
-  cl  <prompt>   -> just open the Claude desktop app with the prompt prefilled
+  clo / cls / clh / cl <prompt>
 
-The prompt is run with the Claude Code CLI using the chosen model, then the
-finished session is opened in the Claude desktop app (claude://resume), where
-you can keep chatting. If the CLI is unavailable or not logged in, it falls
-back to opening the desktop app with the prompt prefilled.
+Chat mode (default): opens a new Chat in the Claude desktop app with the prompt
+and presses Enter for you. Code mode: runs the prompt with the Claude Code CLI on
+Opus / Sonnet / Haiku (clo / cls / clh), then opens the session in the app.
 """
 import glob
 import json
@@ -20,21 +16,64 @@ import sys
 import time
 import urllib.parse
 
-# ---- settings (override with environment variables) ------------------------
-# MODE "chat": open a new Chat with the prompt and press Enter for you (ydotool).
+# ---- settings ---------------------------------------------------------------
+# Read from ~/.config/krunner-clauderc (written by the Configure page in
+# System Settings > Plasma Search). Environment variables override the file.
+#
+# Mode "chat": open a new Chat with the prompt and press Enter for you (ydotool).
 #              The model is whatever Chat last used; it can't be set from outside.
-# MODE "code": run the prompt with the Claude Code CLI on the chosen model, then
+# Mode "code": run the prompt with the Claude Code CLI on the chosen model, then
 #              open the finished session in the app's Code tab.
-MODE = os.environ.get("KRUNNER_CLAUDE_MODE", "chat")
-# seconds after opening the Chat link at which Enter is pressed (extra presses are harmless)
-SEND_TIMES = [float(x) for x in os.environ.get(
-    "KRUNNER_CLAUDE_SEND_TIMES",
-    "1.0,1.15,1.3,1.45,1.6,1.75,1.9,2.05,2.2,2.4,2.7,3.2").split(",")]
-# Note: the app ignores Enter for ~1.5-2 s after a prompt arrives from a link
-# (while it shows its "Use caution" banner), so earlier presses do nothing.
-COLD_START_DELAY = float(os.environ.get("KRUNNER_CLAUDE_COLD_START_DELAY", "10"))
-WORKDIR = os.path.expanduser(os.environ.get("KRUNNER_CLAUDE_DIR", "~/Documents/Claude"))
-PERMISSION_MODE = os.environ.get("KRUNNER_CLAUDE_PERMISSION_MODE", "acceptEdits")
+CONFIG_FILE = os.path.expanduser("~/.config/krunner-clauderc")
+DEFAULTS = {
+    "Mode": "chat",
+    # seconds after opening the Chat link at which Enter is pressed (extra presses
+    # are harmless). The app ignores Enter for ~1.3 s after a prompt arrives from
+    # a link (while it shows its "Use caution" banner), so earlier presses do nothing.
+    "SendTimes": "1.0,1.15,1.3,1.45,1.6,1.75,1.9,2.05,2.2,2.4,2.7,3.2",
+    "ColdStartDelay": "10",
+    "CodeFolder": "~/Documents/Claude",
+    "PermissionMode": "acceptEdits",
+}
+ENV = {
+    "Mode": "KRUNNER_CLAUDE_MODE",
+    "SendTimes": "KRUNNER_CLAUDE_SEND_TIMES",
+    "ColdStartDelay": "KRUNNER_CLAUDE_COLD_START_DELAY",
+    "CodeFolder": "KRUNNER_CLAUDE_DIR",
+    "PermissionMode": "KRUNNER_CLAUDE_PERMISSION_MODE",
+}
+
+
+def load_settings():
+    """Load settings into module globals (called before each use, so edits apply at once)."""
+    global MODE, SEND_TIMES, COLD_START_DELAY, WORKDIR, PERMISSION_MODE
+    import configparser
+    cfg = dict(DEFAULTS)
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str
+    try:
+        parser.read(CONFIG_FILE)
+        if parser.has_section("General"):
+            cfg.update({k: v for k, v in parser["General"].items() if k in DEFAULTS and v.strip()})
+    except configparser.Error:
+        pass
+    for key, var in ENV.items():
+        if os.environ.get(var):
+            cfg[key] = os.environ[var]
+    MODE = cfg["Mode"].strip().lower()
+    try:
+        SEND_TIMES = sorted(float(x) for x in cfg["SendTimes"].split(",") if x.strip())
+    except ValueError:
+        SEND_TIMES = [float(x) for x in DEFAULTS["SendTimes"].split(",")]
+    try:
+        COLD_START_DELAY = float(cfg["ColdStartDelay"])
+    except ValueError:
+        COLD_START_DELAY = float(DEFAULTS["ColdStartDelay"])
+    WORKDIR = os.path.expanduser(cfg["CodeFolder"].strip())
+    PERMISSION_MODE = cfg["PermissionMode"].strip()
+
+
+load_settings()
 PREFIXES = {
     "clo": ("opus", "Opus"),
     "cls": ("sonnet", "Sonnet"),
@@ -136,6 +175,7 @@ def parse(query):
 
 def worker(prefix, prompt):
     """Runs detached from the runner: execute prompt, then hand off to desktop."""
+    load_settings()
     model, label = PREFIXES[prefix]
     if MODE == "chat":
         chat_and_send(prompt)
@@ -193,6 +233,7 @@ def serve():
             prefix, prompt = parse(query)
             if not prefix:
                 return []
+            load_settings()
             model, label = PREFIXES[prefix]
             if MODE == "chat":
                 text = f"Ask Claude: {prompt}"

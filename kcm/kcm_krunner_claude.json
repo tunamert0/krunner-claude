@@ -1,0 +1,7 @@
+{
+    "KPlugin": {
+        "Description": "Settings for the Claude KRunner plugin",
+        "Icon": "claude-desktop",
+        "Name": "Claude"
+    }
+}
